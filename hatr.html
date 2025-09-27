@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lecteur HLS (.m3u8) — Player</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial; color:#111}
+    body{margin:18px;background:#fafafa}
+    .card{max-width:980px;margin:0 auto;background:#fff;padding:16px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+    header{display:flex;gap:12px;align-items:center}
+    h1{font-size:1.1rem;margin:0}
+    label{display:block;margin-top:10px;font-size:0.9rem;color:#333}
+    input[type="text"]{width:100%;padding:10px;border-radius:8px;border:1px solid #ddd;font-size:0.95rem}
+    .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+    button, .btn { padding:8px 12px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer }
+    .btn-primary{background:#0b84ff;color:#fff;border-color:#0b84ff}
+    video{width:100%;max-height:66vh;background:#000;border-radius:8px;margin-top:12px;display:block}
+    .muted{color:#666;font-size:0.9rem;margin-top:8px}
+    small.note{color:#666;display:block;margin-top:8px}
+    .controls{display:flex;gap:8px;align-items:center}
+    .inline{display:inline-flex;gap:8px;align-items:center}
+    .status{margin-top:10px;color:#333}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <header>
+      <h1>Lecteur HLS (.m3u8)</h1>
+    </header>
+
+    <label for="url">Colle ton URL .m3u8 ici :</label>
+    <input id="url" type="text" placeholder="https://.../index.m3u8" />
+
+    <div class="row">
+      <button id="loadBtn" class="btn btn-primary">Charger & lire</button>
+      <button id="copyBtn" class="btn">Copier l'URL</button>
+      <a id="openBtn" class="btn" href="#" target="_blank" rel="noopener">Ouvrir dans un nouvel onglet</a>
+      <button id="stopBtn" class="btn">Arrêter</button>
+      <div style="margin-left:auto" class="inline">
+        <label for="autorefresh">Auto-refresh (s)</label>
+        <input id="autorefresh" type="number" value="240" min="10" style="width:90px;padding:6px;border-radius:6px;border:1px solid #ddd" />
+      </div>
+    </div>
+
+    <small class="note">Si le flux est protégé par une signature temporaire, il faudra fournir une nouvelle URL valide quand l’ancienne expire. Ce lecteur peut tenter de rafraîchir la playlist automatiquement.</small>
+
+    <video id="video" controls playsinline></video>
+
+    <div class="status" id="status">État : prêt</div>
+  </div>
+
+  <script>
+    const urlInput = document.getElementById('url');
+    const loadBtn = document.getElementById('loadBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const openBtn = document.getElementById('openBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const autorefreshInput = document.getElementById('autorefresh');
+    const status = document.getElementById('status');
+    const video = document.getElementById('video');
+
+    let hls = null;
+    let refreshTimer = null;
+    let currentUrl = '';
+
+    function isNativeHls() {
+      return video.canPlayType('application/vnd.apple.mpegurl');
+    }
+
+    function playUrl(url) {
+      stopPlayback();
+      currentUrl = url;
+      openBtn.href = url;
+      status.textContent = 'Lecture : ' + url;
+
+      if (isNativeHls()) {
+        video.src = url;
+        video.load();
+        video.play().catch(()=>{ status.textContent = 'Lecture bloquée par l\'autoplay du navigateur'; });
+      } else if (window.Hls && Hls.isSupported()) {
+        hls = new Hls();
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, function() {
+          video.play().catch(()=>{ status.textContent = 'Lecture prête (autoplay bloqué)'; });
+        });
+        hls.on(Hls.Events.ERROR, function(event, data) {
+          console.warn('hls.js error', data);
+          status.textContent = 'Erreur hls.js: ' + (data && data.type);
+        });
+      } else {
+        status.textContent = 'Votre navigateur ne supporte pas HLS et hls.js est absent.';
+      }
+    }
+
+    function stopPlayback() {
+      if (hls) {
+        try { hls.destroy(); } catch(e) {}
+        hls = null;
+      }
+      try { video.pause(); video.removeAttribute('src'); video.load(); } catch(e){}
+      status.textContent = 'Arrêté';
+    }
+
+    async function refreshPlaylist() {
+      if (!currentUrl) return;
+      const antiCache = currentUrl.includes('?') ? '&_=' + Date.now() : '?_=' + Date.now();
+      const refreshed = currentUrl + antiCache;
+
+      status.textContent = 'Rafraîchissement playlist...';
+      if (isNativeHls()) {
+        video.src = refreshed;
+        video.load();
+        video.play().catch(()=>{});
+        status.textContent = 'Playlist rafraîchi (natif)';
+      } else {
+        if (hls) { hls.destroy(); hls = null; }
+        hls = new Hls();
+        hls.loadSource(refreshed);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(()=>{}));
+        status.textContent = 'Playlist rafraîchi (hls.js)';
+      }
+    }
+
+    function startAutoRefresh() {
+      stopAutoRefresh();
+      let s = parseInt(autorefreshInput.value, 10);
+      if (!s || s <= 0) return;
+      refreshTimer = setInterval(() => {
+        refreshPlaylist();
+      }, s * 1000);
+      status.textContent = 'Auto-refresh activé toutes les ' + s + 's';
+    }
+    function stopAutoRefresh() {
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+    }
+
+    loadBtn.addEventListener('click', () => {
+      const url = urlInput.value.trim();
+      if (!url) { alert('Colle une URL .m3u8 valide'); return; }
+      playUrl(url);
+      startAutoRefresh();
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      const txt = urlInput.value.trim();
+      if (!txt) return alert('Rien à copier');
+      try {
+        await navigator.clipboard.writeText(txt);
+        copyBtn.textContent = 'Copié ✔';
+        setTimeout(()=>copyBtn.textContent = 'Copier l\'URL', 1400);
+      } catch(e) {
+        alert('Impossible de copier automatiquement — copie manuellement.');
+      }
+    });
+
+    stopBtn.addEventListener('click', () => {
+      stopPlayback();
+      stopAutoRefresh();
+    });
+
+    autorefreshInput.addEventListener('change', () => {
+      if (currentUrl) startAutoRefresh();
+    });
+
+    urlInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { loadBtn.click(); }
+    });
+  </script>
+</body>
+</html>
